@@ -1,60 +1,77 @@
 import os
+import uuid
+from pathlib import Path
+
 import cv2
-import numpy as np
 import joblib
+import numpy as np
 import torch
 import clip
 from PIL import Image
-from flask import Flask, render_template, request, url_for, flash
+from flask import Flask, flash, render_template, request, url_for
 from werkzeug.utils import secure_filename
 
-UPLOAD_FOLDER = "static/uploads"
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_FOLDER = BASE_DIR / "static" / "uploads"
+MODEL_PATH = BASE_DIR / "model.pkl"
+ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+REAL_THRESHOLD = float(os.getenv("REAL_THRESHOLD", "0.45"))
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
+if not MODEL_PATH.is_file():
+    raise FileNotFoundError(
+        f"Missing classifier checkpoint: {MODEL_PATH}. "
+        "Place the trained (model, label_encoder) bundle here."
+    )
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 model_clip, preprocess = clip.load("ViT-B/32", device=device)
-
-adapter_model, le = joblib.load("model.pkl")
-
-THRESHOLD = 0.45
+adapter_model, label_encoder = joblib.load(MODEL_PATH)
 
 app = Flask(__name__)
-app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
-app.secret_key = "supersecretkey123"
+app.config["UPLOAD_FOLDER"] = str(UPLOAD_FOLDER)
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
 
 
-def classify_image(img_path):
-    img = cv2.imread(img_path)
-    if img is None:
-        return "Invalid Image", "gray"
+def classify_image(img_path: Path) -> tuple[str, str]:
+    image = cv2.imread(str(img_path))
+    if image is None:
+        return "Invalid image", "gray"
 
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+    face_cascade = cv2.CascadeClassifier(cascade_path)
     faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5)
     if len(faces) == 0:
         return "No face detected", "gray"
 
-    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    pil_image = Image.fromarray(img_rgb)
+    image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    pil_image = Image.fromarray(image_rgb)
     image_input = preprocess(pil_image).unsqueeze(0).to(device)
 
-    with torch.no_grad():
-        embedding = model_clip.encode_image(image_input)
-    embedding = embedding.cpu().numpy().reshape(1, -1)
+    with torch.inference_mode():
+        embedding = model_clip.encode_image(image_input).float().cpu().numpy().reshape(1, -1)
 
-    final_prob = adapter_model.predict_proba(embedding)[0][1]
+    class_indices = np.asarray(adapter_model.classes_, dtype=int)
+    class_names = [
+        str(value).strip().lower()
+        for value in label_encoder.inverse_transform(class_indices)
+    ]
+    if "real" not in class_names or "fake" not in class_names:
+        raise ValueError("Classifier must be trained with 'real' and 'fake' labels.")
 
-    pred = int(final_prob >= THRESHOLD)
-    result = le.inverse_transform([pred])[0]
+    real_index = class_names.index("real")
+    real_probability = float(adapter_model.predict_proba(embedding)[0][real_index])
+    if real_probability >= REAL_THRESHOLD:
+        return "Prediction: Real", "#06FA67"
+    return "Prediction: AI Generated", "#FF0606"
 
-    if result.lower() == "fake":
-        text = "Prediction: AI Generated"
-        color = "#FF0606"
-    else:
-        text = "Prediction: Real"
-        color = "#06FA67"
 
-    return text, color
+@app.errorhandler(413)
+def upload_too_large(_error):
+    return "Image exceeds the 8 MB upload limit.", 413
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -65,34 +82,46 @@ def index():
     delete_file = None
 
     if request.method == "POST":
-        file = request.files.get("file")
-        if file and file.filename != "":
-            filename = secure_filename(file.filename)
-            file_path = os.path.join(app.config["UPLOAD_FOLDER"], filename)
-            file.save(file_path)
+        uploaded = request.files.get("file")
+        original_name = secure_filename(uploaded.filename or "") if uploaded else ""
+        suffix = Path(original_name).suffix.lower()
+
+        if not original_name:
+            flash("Please select an image to analyze.", "error")
+        elif suffix not in ALLOWED_EXTENSIONS:
+            flash("Upload a JPG, JPEG, PNG, or WebP image.", "error")
+        else:
+            filename = f"{uuid.uuid4().hex}{suffix}"
+            image_path = UPLOAD_FOLDER / filename
+            uploaded.save(image_path)
 
             file_url = url_for("static", filename=f"uploads/{filename}")
-            result, result_color = classify_image(file_path)
-            delete_file = file_url
-        else:
-            flash("Please upload a valid image!", "error")
+            try:
+                result, result_color = classify_image(image_path)
+            finally:
+                # The page requests deletion after the preview has loaded.
+                delete_file = url_for("delete_uploaded", filename=filename)
 
     logo_url = url_for("static", filename="logo.png")
-    return render_template("index.html",
-                           file_url=file_url,
-                           result=result,
-                           result_color=result_color,
-                           logo_url=logo_url,
-                           delete_file=delete_file)
+    return render_template(
+        "index.html",
+        file_url=file_url,
+        result=result,
+        result_color=result_color,
+        logo_url=logo_url,
+        delete_file=delete_file,
+    )
 
 
 @app.route("/static/uploads/<filename>", methods=["DELETE"])
-def delete_uploaded(filename):
-    path = os.path.join(UPLOAD_FOLDER, filename)
-    if os.path.exists(path):
-        os.remove(path)
-    return "", 200
+def delete_uploaded(filename: str):
+    if Path(filename).name != filename:
+        return "", 400
+    path = UPLOAD_FOLDER / filename
+    if path.is_file():
+        path.unlink()
+    return "", 204
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=os.getenv("FLASK_DEBUG") == "1")
