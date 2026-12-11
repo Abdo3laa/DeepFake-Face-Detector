@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.log
+*.csv
+*.venv/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+deployment/static/uploads/*
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
