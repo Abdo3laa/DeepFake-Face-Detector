@@ -38,9 +38,6 @@ def main() -> None:
     class_counts = np.bincount(y_encoded, minlength=len(encoder.classes_))
     if np.any(class_counts == 0):
         raise ValueError("Both real and fake examples are required for training.")
-    # XGBoost treats encoded class 1 as positive; weight negatives by negatives / positives.
-    scale_pos_weight = float(class_counts[0] / class_counts[1])
-
     X_train, X_test, y_train, y_test = train_test_split(
         X,
         y_encoded,
@@ -48,6 +45,10 @@ def main() -> None:
         random_state=RANDOM_STATE,
         stratify=y_encoded,
     )
+
+    # Compute the imbalance ratio from training labels only; encoded class 1 is positive.
+    train_class_counts = np.bincount(y_train, minlength=len(encoder.classes_))
+    scale_pos_weight = float(train_class_counts[0] / train_class_counts[1])
 
     model = XGBClassifier(
         n_estimators=300,
