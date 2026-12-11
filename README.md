@@ -1,138 +1,104 @@
-# 🤖 Deepfake Detection System
+# Deepfake Image Detection
 
-## 💡 Overview
-This project implements a complete machine-learning pipeline to detect **AI-generated faces** (deepfakes) versus **real human faces**. The system leverages **CLIP (Contrastive Language–Image Pre-training) image embeddings** for advanced semantic feature extraction, followed by an **XGBoost classifier** for robust prediction. A key innovation is the **fine-tuning mechanism**, which enables rapid adaptation to new image generators (Gemini, GPT, Midjourney, etc.) without full model retraining.
+A computer-vision project that classifies face images as real or AI-generated. The pipeline uses CLIP ViT-B/32 image embeddings as features for an XGBoost classifier and provides a Flask web interface for image analysis.
 
-### Motivation
-The increasing realism of AI-generated content poses serious risks:  
-- **Identity theft** and impersonation.  
-- Creation of **fake evidence** and misinformation.  
-- **Cybercrime** and reputational damage.  
+## Pipeline
 
-Traditional pixel-based models struggle with generalization to new generators, while our semantic-based approach ensures enhanced **robustness** and **accuracy**.
+1. **Prepare data:** read images from separate real/ and fake/ folders, preprocess with CLIP's ViT-B/32 transform, and write embeddings in batches to a labeled CSV.
+2. **Train:** split the embedding data with stratification, train an XGBoost binary classifier, report classification metrics, and save the classifier with its label encoder.
+3. **Optional adaptation:** extend the existing XGBoost model using a new labeled embedding dataset.
+4. **Deploy:** verify that an image contains a face, extract a CLIP embedding, classify it, and display the result in a Flask interface.
 
----
+CLIP ViT-B/32 produces 512-dimensional image embeddings. The deployment face check uses OpenCV's Haar cascade; the full image is embedded for classification rather than cropping the detected face.
 
-## 🛠️ System Architecture
+## Repository layout
 
-### Pipeline Stages
+    prepare_dataset.py          Batched CLIP embedding extraction
+    train_model.py              Stratified XGBoost training and evaluation
+    fine_tuning.py               Optional XGBoost adaptation
+    requirements.txt             Dataset and training dependencies
+    deployment/
+      app.py                     Flask image upload and inference
+      model.pkl                  Classifier and label encoder used by the app
+      requirements.txt           Deployment dependencies
+      static/                    UI assets and temporary uploads
+      templates/index.html       Upload and results interface
 
-| Stage | Description | Key Artifact |
-| :--- | :--- | :--- |
-| **Dataset Preparation** | Convert images to CLIP embeddings and store as CSV. | `dataset_embeddings.csv` |
-| **Model Training** | Train XGBoost classifier on 511-dimensional CLIP features. | `model_initial.pkl` |
-| **Fine-Tuning** | Adapt model to new fake image styles via lightweight retraining. | `model.pkl` (Final Model) |
-| **Deployment** | Flask web application for real-time classification. | Web Interface |
+The source image datasets and generated embedding CSVs are not stored in this repository.
 
----
+## Setup
 
-## 📊 Dataset & Model Overview
+Use a virtual environment with Python 3.10 or newer.
 
-### Dataset
-Approximately **450,000 images** sourced from public deepfake datasets and manually generated content.
+    python -m venv .venv
+    # Windows:
+    .venv\Scripts\activate
+    # macOS/Linux:
+    source .venv/bin/activate
+    python -m pip install -r requirements.txt
 
-| Source | Real Images | Fake Images |
-| :--- | :--- | :--- |
-| **Kaggle** (FFHQ, GRAVEX-200K, Celeb-DF, DFDC, etc.) | ✅ Yes | ✅ Yes |
-| **Manual Generation** (Gemini, GPT, Midjourney, Stable Diffusion) | ❌ No | ✅ Yes |
+The project uses OpenAI CLIP's ViT-B/32 checkpoint, downloaded by the CLIP package on first use. GPU inference is used when CUDA is available; otherwise it runs on CPU.
 
-### Model Components
+## Prepare an embedding dataset
 
-#### 1. CLIP (Feature Extraction)
-- Converts each face image into a **511-dimensional embedding**.
-- Captures subtle artifacts missed by pixel-based models, including **texture consistency**, **lighting artifacts**, **facial symmetry errors**, and **background blending issues**.
+Arrange images by label:
 
-#### 2. XGBoost (Classifier)
-- Gradient Boosting classifier trained on CLIP embeddings.
-- Outputs probability scores to classify faces as **Real** or **AI-Generated**.
+    dataset/
+      real/
+      fake/
 
-#### 3. Fine-Tuning
-- Enables **rapid adaptation** to new generators without full retraining.
-- Improves generalization and maintains high accuracy against emerging AI models.
-- Example:  
-```python
-adapter_model.fit(..., xgb_model=old_model.get_booster())
-```
-* **Benefit:** Enables rapid deployment against emerging AI models.
+Then run from the repository root:
 
----
+    python prepare_dataset.py --dataset /path/to/dataset
 
-## 🔥 Model Performance
+On Windows, use a quoted path such as:
 
-The fine-tuning step proved crucial for maintaining high accuracy against the latest, highly realistic generators.
+    python prepare_dataset.py --dataset "C:\data\faces"
 
-| Generator | Accuracy Before Fine-Tuning | Accuracy After Fine-Tuning |
-| :--- | :--- | :--- |
-| StyleGAN | 94% | **94%** |
-| Stable Diffusion | 92% | **94%** |
-| AiGenImage | 91% | **94%** |
-| **GPT** | ~70% | **~93%** |
-| **Gemini** | ~65% | **~95%** |
+The script writes face_embeddings_clib_final.csv beside prepare_dataset.py by default. Override the destination with --output. Images are processed in small batches to limit memory use, and unreadable files are skipped and counted.
 
-**Final Model Accuracy:** **~94.5%** across 5+ diverse AI generators.
+## Train the classifier
 
----
+After embeddings have been prepared:
 
-## 🚀 Deployment (Flask Web App)
+    python train_model.py
 
-The system is deployed via a simple, real-time web application.
+The training script uses a stratified 80/20 split with a fixed random seed, reports accuracy, precision, recall, F1, and a confusion matrix, then writes the model bundle to deepfake_xgb_model_clib_final.pkl and deployment/model.pkl. The class-imbalance weight is calculated from the encoded class counts.
 
-### Features
-* **Secure Upload:** Uploaded images are automatically deleted after classification.
-* **Pre-Processing:** Mandatory **face detection** is performed before the classification step.
-* **Prediction:** Outputs a clear, probability-based result (e.g., "Prediction: AI-Generated").
-* **Threshold:** Uses a customizable probability threshold (default: 0.45).
+## Optional adaptation
 
-### Running Locally
+Prepare a separate dataset with the same real/ and fake/ structure and create its embedding CSV:
 
-1.  **Install Dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
+    python prepare_dataset.py --dataset /path/to/new-data --output face_embeddings_fine_tuning.csv
+    python fine_tuning.py
 
-2.  **Run the Flask App:**
-    ```bash
-    cd deployment
-    python app.py
-    ```
+The adaptation script continues training the existing XGBoost booster and saves the resulting bundle to deployment/model.pkl. It adapts the classifier to the new embeddings; it does not fine-tune CLIP.
 
-3.  **Access the Application:**
-    Open your browser and navigate to:
-    ```
-    [http://127.0.0.1:5000/](http://127.0.0.1:5000/)
-    ```
+## Run the web application
 
----
-## Try the Live Demo!
+Install the deployment dependencies and start the app:
 
-You can test the final, fine-tuned model instantly using the hosted Gradio app:
+    python -m pip install -r deployment/requirements.txt
+    python deployment/app.py
 
-[**Deepfake Detector Gradio App**](https://blaxinosss-ai-face-detector.hf.space/?__theme=system&deep_link=WPhhnEHdJp8)
+Open http://127.0.0.1:5000. The upload interface accepts JPG, JPEG, PNG, and WebP images up to 8 MB. Uploaded previews are removed by a browser-issued DELETE request after the image loads. Set FLASK_SECRET_KEY in the environment for a stable session secret; debug mode is off by default.
 
----
+The real-class probability threshold defaults to 0.45 and can be configured with REAL_THRESHOLD. The application selects the probability column from the label encoder's class mapping rather than assuming a fixed class order.
 
-## 🤝 Team & Conclusion
+## Reported result and reproducibility
 
-**Team Members (SIC 702 - Group 7)**
-* Abdelrahman Alaa
-* Omar Yasser
-* Ahmed Hany
+The project resume reports 88.3% accuracy on an evaluation involving a reported 450K+ image corpus. The repository training script evaluates a stratified random holdout from the supplied embedding CSV. The exact dataset version, deduplication procedure, and saved evaluation output are not included, so the number should be treated as a project-reported result rather than an independently reproduced benchmark.
 
-### Conclusion
+For stronger evaluation, split by source dataset, identity, or generator where applicable. A random image-level split can overstate generalization when related images appear in both train and test sets. Report class-wise precision/recall, ROC-AUC, the decision threshold, and the test split alongside accuracy.
 
-We have successfully developed a **generalized deepfake detection system** that provides a practical, high-accuracy solution:
-* Achieves **~94.5% real-world accuracy** across multiple, diverse AI generators.
-* Employs an **efficient fine-tuning mechanism** to adapt to new deepfake styles.
-* Deploys a user-friendly **Flask web interface** for real-time usage.
+## Limitations
 
-This project is a crucial contribution to **combating misinformation**, **protecting digital identities**, and supporting **cybersecurity**.
+- The current classifier operates on individual images and does not analyze video.
+- Face validation relies on a Haar cascade and can miss profiles, occlusions, or low-quality faces.
+- Predictions can be sensitive to image source and generator distribution.
+- Uploaded images are temporarily served for preview; deletion depends on the browser's cleanup request completing.
+- Results depend on the data split, label quality, and threshold. Use the model as an experiment, not as proof of authenticity.
 
----
+## Technologies
 
-## ⏭️ Future Improvements Roadmap
-
-| Short-Term | Medium-Term | Long-Term |
-| :--- | :--- | :--- |
-| **Multi-face detection** in a single image | Explainable model predictions (XAI) | Real-time **webcam detection** |
-| Browser extension for instant checking | Batch verification tool for media analysts | Full **Video deepfake detection** |
-| Dataset auto-update pipeline | Live server API for third-party integration | **Mobile application** development |
+Python, PyTorch, OpenAI CLIP, XGBoost, scikit-learn, OpenCV, Flask, Pillow, and joblib.
