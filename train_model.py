@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import joblib
+import shutil
 import numpy as np
 import pandas as pd
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
@@ -11,6 +12,7 @@ from xgboost import XGBClassifier
 ROOT = Path(__file__).resolve().parent
 CSV_INPUT = ROOT / "face_embeddings_clib_final.csv"
 MODEL_OUTPUT = ROOT / "deepfake_xgb_model_clib_final.pkl"
+DEPLOYMENT_MODEL_OUTPUT = ROOT / "deployment" / "model.pkl"
 RANDOM_STATE = 42
 
 
@@ -66,7 +68,10 @@ def main() -> None:
 
     MODEL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump((model, encoder), MODEL_OUTPUT)
+    DEPLOYMENT_MODEL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(MODEL_OUTPUT, DEPLOYMENT_MODEL_OUTPUT)
     print(f"Model saved: {MODEL_OUTPUT}")
+    print(f"Deployment bundle saved: {DEPLOYMENT_MODEL_OUTPUT}")
 
 
 if __name__ == "__main__":
