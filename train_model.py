@@ -1,36 +1,73 @@
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import classification_report, accuracy_score, confusion_matrix
-from xgboost import XGBClassifier
+from pathlib import Path
+
 import joblib
 import numpy as np
+import pandas as pd
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from xgboost import XGBClassifier
 
-CSV_INPUT = "face_embeddings_clib_final.csv"
-MODEL_OUTPUT = "deepfake_xgb_model_clib_final.pkl"
+ROOT = Path(__file__).resolve().parent
+CSV_INPUT = ROOT / "face_embeddings_clib_final.csv"
+MODEL_OUTPUT = ROOT / "deepfake_xgb_model_clib_final.pkl"
+RANDOM_STATE = 42
 
-df = pd.read_csv(CSV_INPUT)
-df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
-X = df.drop(columns=['label']).values
-y = df['label'].values
 
-le = LabelEncoder()
-y_encoded = le.fit_transform(y)
+def main() -> None:
+    if not CSV_INPUT.exists():
+        raise FileNotFoundError(
+            f"Missing {CSV_INPUT}. Run prepare_dataset.py with --dataset first."
+        )
 
-fake_count = (y == "fake").sum()
-real_count = (y == "real").sum()
-scale_pos_weight = fake_count / real_count
+    df = pd.read_csv(CSV_INPUT)
+    df = df.loc[:, ~df.columns.str.contains("^Unnamed")]
+    if "label" not in df.columns:
+        raise ValueError("Embedding CSV must contain a 'label' column.")
 
-X_train, X_test, y_train, y_test = train_test_split(X, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded)
+    X = df.drop(columns=["label"]).to_numpy(dtype=np.float32)
+    y = df["label"].astype(str).to_numpy()
 
-model = XGBClassifier(n_estimators=300, learning_rate=0.05, max_depth=6, subsample=0.9, colsample_bytree=0.9, eval_metric='logloss', scale_pos_weight=scale_pos_weight)
-model.fit(X_train, y_train)
+    encoder = LabelEncoder()
+    y_encoded = encoder.fit_transform(y)
+    if set(encoder.classes_) != {"fake", "real"}:
+        raise ValueError("Expected exactly two labels: 'fake' and 'real'.")
 
-y_pred = model.predict(X_test)
+    class_counts = np.bincount(y_encoded, minlength=len(encoder.classes_))
+    if np.any(class_counts == 0):
+        raise ValueError("Both real and fake examples are required for training.")
+    # XGBoost treats encoded class 1 as positive; weight negatives by negatives / positives.
+    scale_pos_weight = float(class_counts[0] / class_counts[1])
 
-print("Accuracy:", accuracy_score(y_test, y_pred))
-print(classification_report(y_test, y_pred, target_names=le.classes_))
-print(confusion_matrix(y_test, y_pred))
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y_encoded,
+        test_size=0.2,
+        random_state=RANDOM_STATE,
+        stratify=y_encoded,
+    )
 
-joblib.dump((model, le), MODEL_OUTPUT)
-print("Model saved:", MODEL_OUTPUT)
+    model = XGBClassifier(
+        n_estimators=300,
+        learning_rate=0.05,
+        max_depth=6,
+        subsample=0.9,
+        colsample_bytree=0.9,
+        eval_metric="logloss",
+        scale_pos_weight=scale_pos_weight,
+        random_state=RANDOM_STATE,
+    )
+    model.fit(X_train, y_train)
+
+    predictions = model.predict(X_test)
+    print(f"Accuracy: {accuracy_score(y_test, predictions):.4f}")
+    print(classification_report(y_test, predictions, target_names=encoder.classes_))
+    print(confusion_matrix(y_test, predictions))
+
+    MODEL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump((model, encoder), MODEL_OUTPUT)
+    print(f"Model saved: {MODEL_OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()
